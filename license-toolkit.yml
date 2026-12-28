@@ -33,7 +33,8 @@
 # Skan licencji zaleznosci (Trivy). Job NAPRAWDE pada, ale tylko przy jednoznacznym problemie:
 #   FAIL = AGPL, SSPL, Commons Clause, BUSL, CC-BY-NC, proprietary/commercial albo GPL bez wyjatku
 #          (GPL z permisywna opcja w tym samym pakiecie to dual-license: tylko WATCH)
-#   WATCH/UNKNOWN (LGPL, MPL, EPL, CDDL, GPL z classpath exception, nierozpoznane) przechodza, ale sa w logu i w artefakcie.
+#   WATCH/UNKNOWN (LGPL, MPL, EPL, CDDL, GPL z classpath exception, nierozpoznane) przechodza,
+#   ale sa w logu i w artefakcie.
 # Falszywy alarm: dopisz pakiet do pliku .license-exceptions w repo projektu (linia: "grupa:artefakt # uzasadnienie").
 # Uzycie w projekcie:
 #   license-scan:
@@ -69,18 +70,21 @@
       OUT_JSON="${LICENSE_REPORT_JSON:-trivy-license.json}"
       OUT_TXT="${LICENSE_REPORT_TXT:-license-report.txt}"
 
-      [ -n "${LICENSE_SKIP_SCAN:-}" ] || trivy fs --scanners license --license-full --format json -o "$OUT_JSON" "$SCAN_PATH"
+      [ -n "${LICENSE_SKIP_SCAN:-}" ] || trivy fs --scanners license --license-full --format json \
+        -o "$OUT_JSON" "$SCAN_PATH"
 
       EXC='[]'
       if [ -f "$EXC_FILE" ]; then
-        EXC=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$EXC_FILE" | grep -v '^$' | jq -R . | jq -s .)
+        EXC=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$EXC_FILE" \
+          | grep -v '^$' | jq -R . | jq -s .)
         if grep -v '^[[:space:]]*$' "$EXC_FILE" | grep -v '^[[:space:]]*#' | grep -qv '#'; then
           echo "UWAGA: wpisy w $EXC_FILE bez uzasadnienia po '#' (kazdy wyjatek powinien miec powod)"
         fi
       fi
 
       jq -r --argjson exc "$EXC" '
-        def deny:  test("AGPL|SSPL|Server Side Public|Commons[ -]?Clause|BUSL|Business Source|CC-BY-NC|Non-?Commercial|^(proprietary|commercial)"; "i");
+        def deny:  test("AGPL|SSPL|Server Side Public|Commons[ -]?Clause|BUSL|Business Source|"
+                        + "CC-BY-NC|Non-?Commercial|^(proprietary|commercial)"; "i");
         def gpl:   test("^(GPL|GNU General Public)"; "i") and (test("classpath|CPE|exception|linking"; "i") | not);
         def watch: test("LGPL|Lesser|Library General|MPL|Mozilla|EPL|Eclipse|CDDL|classpath|CPE"; "i");
         [ .Results[]? | .Licenses[]? ]
@@ -90,8 +94,10 @@
             | ($ls | map(.Name // "")) as $names
             | ($names | map(select(deny)) | length > 0) as $hasdeny
             | ($names | map(select(gpl)) | length > 0) as $hasgpl
-            | ($ls | map(select((.Severity=="LOW") and ((.Name // "")|(gpl or deny or watch)|not))) | length > 0) as $permissive
-            | ($ls | map(select(.Severity=="UNKNOWN" and ((.Name // "")|(watch or gpl or deny)|not))) | length > 0) as $unknown
+            | ($ls | map(select((.Severity=="LOW")
+                and ((.Name // "")|(gpl or deny or watch)|not))) | length > 0) as $permissive
+            | ($ls | map(select(.Severity=="UNKNOWN"
+                and ((.Name // "")|(watch or gpl or deny)|not))) | length > 0) as $unknown
             | ($ls | map(select((.Name // "")|watch)) | length > 0) as $haswatch
             | (if   $hasdeny then "FAIL"
                elif $hasgpl and ($permissive|not) then "FAIL"
@@ -99,7 +105,9 @@
                elif $haswatch then "WATCH"
                elif $unknown then "UNKNOWN"
                else "OK" end) as $st
-            | { pkg: $pkg, status: (if ($exc | index($pkg)) and ($st=="FAIL") then "EXCEPTED" else $st end), licenses: ($names | unique | join(", ")) }
+            | { pkg: $pkg,
+                status: (if ($exc | index($pkg)) and ($st=="FAIL") then "EXCEPTED" else $st end),
+                licenses: ($names | unique | join(", ")) }
           )
         | map(select(.status != "OK"))
         | sort_by(.status, .pkg)
@@ -108,9 +116,11 @@
 
       FAILS=$(tail -n +2 "$OUT_TXT" | grep -c '^FAIL' || true)
       echo "----"
-      echo "Podsumowanie: FAIL=$FAILS WATCH=$(tail -n +2 "$OUT_TXT" | grep -c '^WATCH' || true) UNKNOWN=$(tail -n +2 "$OUT_TXT" | grep -c '^UNKNOWN' || true) EXCEPTED=$(tail -n +2 "$OUT_TXT" | grep -c '^EXCEPTED' || true)"
+      cnt() { tail -n +2 "$OUT_TXT" | grep -c "^$1" || true; }
+      echo "Podsumowanie: FAIL=$FAILS WATCH=$(cnt WATCH) UNKNOWN=$(cnt UNKNOWN) EXCEPTED=$(cnt EXCEPTED)"
       if [ "$FAILS" -gt 0 ]; then
-        echo "BLAD: zaleznosci z zakazana licencja. Jesli to falszywy alarm, dopisz pakiet do $EXC_FILE z uzasadnieniem."
+        echo "BLAD: zaleznosci z zakazana licencja."
+        echo "Jesli to falszywy alarm, dopisz pakiet do $EXC_FILE z uzasadnieniem."
         exit 1
       fi
       SH
