@@ -39,14 +39,15 @@
 # Uzycie w projekcie:
 #   license-scan:
 #     extends: .trivy-license-scan
-# Zmienne: LICENSE_SCAN_PATH (domyslnie .), LICENSE_EXCEPTIONS_FILE (domyslnie .license-exceptions).
+# Zmienne: LICENSE_PREPARE_CMD (komenda przed skanem), LICENSE_SCAN_PATH (domyslnie .),
+#   LICENSE_EXCEPTIONS_FILE (domyslnie .license-exceptions).
 # Uwaga: Trivy pobiera pliki .pom z Maven Central (limit zapytan, odpowiedz 429 przy czestych przebiegach);
 # dlatego cache w .trivycache. Gradle: Trivy czyta tylko gradle.lockfile (do zweryfikowania w projektach Gradle).
 .trivy-license-scan:
   variables:
     TRIVY_CACHE_DIR: $CI_PROJECT_DIR/.trivycache
   image:
-    name: aquasec/trivy:0.50.1
+    name: aquasec/trivy:0.77.0
     entrypoint: [""]
   cache:
     key: trivy-license
@@ -54,6 +55,11 @@
       - .trivycache/
   before_script:
     - apk add --no-cache jq
+    # Projekty Node: Trivy czyta licencje z node_modules, wiec zaleznosci trzeba zainstalowac przed skanem, np.
+    #   variables:
+    #     LICENSE_PREPARE_CMD: apk add --no-cache nodejs npm && npm ci --ignore-scripts
+    # (pnpm: ... && corepack enable && pnpm install --frozen-lockfile --ignore-scripts)
+    - if [ -n "${LICENSE_PREPARE_CMD:-}" ]; then sh -c "$LICENSE_PREPARE_CMD"; fi
   script:
     - |
       cat > /tmp/license-scan.sh <<'SH'
@@ -85,8 +91,11 @@
       jq -r --argjson exc "$EXC" '
         def deny:  test("AGPL|SSPL|Server Side Public|Commons[ -]?Clause|BUSL|Business Source|"
                         + "CC-BY-NC|Non-?Commercial|^(proprietary|commercial)"; "i");
-        def gpl:   test("^(GPL|GNU General Public)"; "i") and (test("classpath|CPE|exception|linking"; "i") | not);
-        def watch: test("LGPL|Lesser|Library General|MPL|Mozilla|EPL|Eclipse|CDDL|classpath|CPE"; "i");
+        def cpe:   test("classpath|exception|linking|(^|[^a-z])CPE([^a-z]|$)"; "i");
+        def gpl:   test("^(GPL|GNU General Public)"; "i") and (cpe | not);
+        def watch: test("Lesser|Library General|Mozilla|Eclipse|classpath|"
+                        + "(^|[^a-z])(LGPL|MPL|EPL|CDDL|CPE)([^a-z]|$)"; "i");
+        def okname: test("^[(]?(MIT|ISC|BSD|Apache|BlueOak|WTFPL|0BSD|Unlicense|CC0|Zlib|PSF|Python)"; "i");
         [ .Results[]? | .Licenses[]? ]
         | group_by(.PkgName // .FilePath // "?")
         | map(
@@ -97,7 +106,7 @@
             | ($ls | map(select((.Severity=="LOW")
                 and ((.Name // "")|(gpl or deny or watch)|not))) | length > 0) as $permissive
             | ($ls | map(select(.Severity=="UNKNOWN"
-                and ((.Name // "")|(watch or gpl or deny)|not))) | length > 0) as $unknown
+                and ((.Name // "")|(watch or gpl or deny or okname)|not))) | length > 0) as $unknown
             | ($ls | map(select((.Name // "")|watch)) | length > 0) as $haswatch
             | (if   $hasdeny then "FAIL"
                elif $hasgpl and ($permissive|not) then "FAIL"
